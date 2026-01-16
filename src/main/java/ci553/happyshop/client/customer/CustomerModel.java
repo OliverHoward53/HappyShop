@@ -12,18 +12,16 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
 
-/**
- * TODO
- * You can either directly modify the CustomerModel class to implement the required tasks,
- * or create a subclass of CustomerModel and override specific methods where appropriate.
- */
 public class CustomerModel {
     public CustomerView cusView;
     public DatabaseRW databaseRW; //Interface type, not specific implementation
                                   //Benefits: Flexibility: Easily change the database implementation.
+
+    private final RemoveProductNotifier removeProductNotifier = new RemoveProductNotifier();
 
     private Product theProduct =null; // product found from search
     private ArrayList<Product> trolley =  new ArrayList<>(); // a list of products in trolley
@@ -34,51 +32,110 @@ public class CustomerModel {
     private String displayTaTrolley = "";                                // Text area content showing current trolley items (Trolley Page)
     private String displayTaReceipt = "";                                // Text area content showing receipt after checkout (Receipt Page)
 
-    //SELECT productID, description, image, unitPrice,inStock quantity
-    void search() throws SQLException {
-        String productId = cusView.tfId.getText().trim();
-        if(!productId.isEmpty()){
-            theProduct = databaseRW.searchByProductId(productId); //search database
-            if(theProduct != null && theProduct.getStockQuantity()>0){
-                double unitPrice = theProduct.getUnitPrice();
-                String description = theProduct.getProductDescription();
-                int stock = theProduct.getStockQuantity();
+    // SELECT productID, description, image, unitPrice, inStock quantity
+    void search() throws SQLException { // Entry point when user clicks "Search".
 
-                String baseInfo = String.format("Product_Id: %s\n%s,\nPrice: £%.2f", productId, description, unitPrice);
-                String quantityInfo = stock < 100 ? String.format("\n%d units left.", stock) : "";
-                displayLaSearchResult = baseInfo + quantityInfo;
-                System.out.println(displayLaSearchResult);
-            }
-            else{
-                theProduct=null;
-                displayLaSearchResult = "No Product was found with ID " + productId;
-                System.out.println("No Product was found with ID " + productId);
-            }
-        }else{
-            theProduct=null;
-            displayLaSearchResult = "Please type ProductID";
-            System.out.println("Please type ProductID.");
+        String productIdInput = cusView.tfId.getText().trim(); // reads product ID field and removes leading/trailing spaces
+        String productNameInput = cusView.tfName.getText().trim(); // does same for product name
+
+        String keyword = !productIdInput.isEmpty() ? productIdInput : productNameInput; // prefers ID if provided; otherwise uses name
+
+        if (keyword.isEmpty()) { // if user entered neither ID nor name
+            theProduct = null; // clears any previously selected product so that nothing valid is selected
+            displayLaSearchResult = "Please type a Product ID or Name";
+            updateView(); // show updated message and image
+            return; // ends as not possible to search without input
         }
+
+        ArrayList<Product> results = databaseRW.searchProduct(keyword); // Search DB for ID first, then name
+
+        if (results.isEmpty()) { // if nothing matched the input
+            theProduct = null; // ensures no product stays selected from a previous search
+            displayLaSearchResult = "No product found for: " + keyword;
+            updateView(); // refreshes the UI to show the not found message
+            return; // ends as nothing to preview or add to trolley
+        }
+
+        theProduct = null; // resets current selection before choosing which result to preview
+
+        for (Product p : results) { // loops through all matched products
+            if (p.getStockQuantity() > 0) { // prefers a product that is actually in stock
+                theProduct = p; // selects the first in-stock product as the previewed product
+                break; // ends once preview candidate is found
+            }
+        }
+
+        if (theProduct == null) {
+            theProduct = results.get(0);
+            // if all matched products are out of stock, fall back to first match
+        }
+
+        double unitPrice = theProduct.getUnitPrice();
+        String description = theProduct.getProductDescription();
+        int stock = theProduct.getStockQuantity();
+        // get unit price, description and stock quantity for display
+
+        String baseInfo = String.format( // builds the main product info string
+                "Product_Id: %s\n%s,\nPrice: £%.2f",
+                theProduct.getProductId(), // shows the actual ID of the selected product
+                description, // shows its description and name
+                unitPrice // shows its price
+        );
+
+        String quantityInfo = stock < 100 // performs check to see if stock is “low enough” to warn the user
+                ? String.format("\n%d units left.", stock) // adds a low-stock message if under 100.
+                : ""; // otherwise adds no message
+
+        String multiMatchInfo = ""; // create optional extra info for when there are multiple matches
+
+        if (results.size() > 1) { // if searching by name returned multiple results
+            multiMatchInfo = "\n\n(" + results.size() // starts message and include match count
+                    + " matches found. Showing one result — refine by ID for an exact match.)";
+            // tells user how to narrow down the search
+        }
+
+        displayLaSearchResult = baseInfo + quantityInfo + multiMatchInfo; // combines all text into one label message
+        updateView(); // refreshes the UI
+    }
+
+    void addToTrolley() {
+        if (theProduct == null) {
+            displayLaSearchResult = "No product selected.";
+            updateView();
+            return;
+        }
+
+        if (theProduct.getOrderedQuantity() <= 0) {
+            theProduct.setOrderedQuantity(1);
+        }
+
+        addToTrolleyMerged(theProduct);
+
+        displayTaTrolley = ProductListFormatter.buildString(trolley);
+        displayLaSearchResult = "Item added to trolley.";
+
+        theProduct = null;
         updateView();
     }
 
-    void addToTrolley(){
-        if(theProduct!= null){
+    private void addToTrolleyMerged(Product incoming) {
+        for (Product existing : trolley) {
+            if (existing.getProductId().equals(incoming.getProductId())) {
+                existing.setOrderedQuantity(
+                        existing.getOrderedQuantity() + incoming.getOrderedQuantity()
+                );
+                sortTrolley();
+                return;
+            }
+        }
+        trolley.add(incoming);
+        sortTrolley();
+    }
 
-            // trolley.add(theProduct) — Product is appended to the end of the trolley.
-            // To keep the trolley organized, add code here or call a method that:
-            //TODO
-            // 1. Merges items with the same product ID (combining their quantities).
-            // 2. Sorts the products in the trolley by product ID.
-            trolley.add(theProduct);
-            displayTaTrolley = ProductListFormatter.buildString(trolley); //build a String for trolley so that we can show it
-        }
-        else{
-            displayLaSearchResult = "Please search for an available product before adding it to the trolley";
-            System.out.println("must search and get an available product before add to trolley");
-        }
-        displayTaReceipt=""; // Clear receipt to switch back to trolleyPage (receipt shows only when not empty)
-        updateView();
+    private void sortTrolley() {
+        trolley.sort(
+                Comparator.comparing(Product::getProductId, String.CASE_INSENSITIVE_ORDER)
+        );
     }
 
     void checkOut() throws IOException, SQLException {
@@ -105,23 +162,33 @@ public class CustomerModel {
                 );
                 System.out.println(displayTaReceipt);
             }
-            else{ // Some products have insufficient stock — build an error message to inform the customer
+            else { // Some products have insufficient stock — build an error message to inform the customer
                 StringBuilder errorMsg = new StringBuilder();
-                for(Product p : insufficientProducts){
-                    errorMsg.append("\u2022 "+ p.getProductId()).append(", ")
+                for (Product p : insufficientProducts) {
+                    errorMsg.append("\u2022 ").append(p.getProductId()).append(", ")
                             .append(p.getProductDescription()).append(" (Only ")
                             .append(p.getStockQuantity()).append(" available, ")
                             .append(p.getOrderedQuantity()).append(" requested)\n");
                 }
-                theProduct=null;
+                theProduct = null;
 
-                //TODO
-                // Add the following logic here:
-                // 1. Remove products with insufficient stock from the trolley.
-                // 2. Trigger a message window to notify the customer about the insufficient stock, rather than directly changing displayLaSearchResult.
-                //You can use the provided RemoveProductNotifier class and its showRemovalMsg method for this purpose.
-                //remember close the message window where appropriate (using method closeNotifierWindow() of RemoveProductNotifier class)
-                displayLaSearchResult = "Checkout failed due to insufficient stock for the following products:\n" + errorMsg.toString();
+                // 1) Remove products with insufficient stock from the trolley (remove all occurrences).
+                for (Product insufficient : insufficientProducts) {
+                    trolley.removeIf(p -> p.getProductId().equals(insufficient.getProductId()));
+                }
+
+                // 2) Notify the customer via a message window.
+                removeProductNotifier.cusView = cusView;
+                removeProductNotifier.showRemovalMsg(errorMsg.toString());
+
+                // Keep the label short; details are in the notifier window.
+                displayLaSearchResult = "Checkout failed: some items were removed due to insufficient stock.";
+
+                // Refresh trolley display after removals.
+                displayTaTrolley = trolley.isEmpty()
+                        ? "Your trolley is now empty (insufficient items removed)."
+                        : ProductListFormatter.buildString(trolley);
+
                 System.out.println("stock is not enough");
             }
         }
@@ -155,6 +222,7 @@ public class CustomerModel {
     void cancel(){
         trolley.clear();
         displayTaTrolley="";
+        removeProductNotifier.closeNotifierWindow();
         updateView();
     }
     void closeReceipt(){
